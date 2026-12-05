@@ -1,6 +1,11 @@
+// ============================================================
+// Video Download Helper — background service worker
+// ============================================================
+
 // ---------- state ----------
-// tabId -> Map(url -> { url, kind: 'mp4'|'hls'|'blob', size, type, thumb, variants? })
+// tabId -> Map(url -> { url, kind: 'mp4'|'hls'|'blob', size, type, source, ts })
 const mediaByTab = new Map();
+
 const HLS_EXT = /\.m3u8(\?|#|$)/i;
 const MP4_EXT = /\.(mp4|webm|mov|m4v|mkv)(\?|#|$)/i;
 const TS_EXT  = /\.ts(\?|#|$)/i;
@@ -14,6 +19,12 @@ function isVideoUrl(url, ct) {
   if (ct && /^(video\/|application\/(vnd\.apple\.mpegurl|x-mpegurl))/i.test(ct)) return true;
   if (HLS_EXT.test(url) || MP4_EXT.test(url)) return true;
   return false;
+}
+
+function updateBadge(tabId) {
+  const n = bucket(tabId).size;
+  chrome.action.setBadgeText({ tabId, text: n ? String(n) : "" });
+  chrome.action.setBadgeBackgroundColor({ tabId, color: "#1a73e8" });
 }
 
 // ---------- network sniff ----------
@@ -30,7 +41,7 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (!isVideoUrl(url, ct)) return;
 
     const size = cl ? parseInt(cl, 10) : 0;
-    if (size && size < 100 * 1024) return;
+    if (size && size < 100 * 1024) return; // skip tiny (ads/sprites)
 
     const kind = HLS_EXT.test(url) || /mpegurl/i.test(ct) ? "hls" : "mp4";
     bucket(details.tabId).set(url, {
@@ -47,12 +58,7 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"]
 );
 
-function updateBadge(tabId) {
-  const n = bucket(tabId).size;
-  chrome.action.setBadgeText({ tabId, text: n ? String(n) : "" });
-  chrome.action.setBadgeBackgroundColor({ tabId, color: "#1a73e8" });
-}
-
+// Clean up per-tab state
 chrome.tabs.onRemoved.addListener((id) => mediaByTab.delete(id));
 chrome.tabs.onUpdated.addListener((id, ch) => {
   if (ch.status === "loading" && ch.url) {
@@ -61,7 +67,7 @@ chrome.tabs.onUpdated.addListener((id, ch) => {
   }
 });
 
-// ---------- HLS manifest parsing (runs in the tab, same origin as media) ----------
+// ---------- HLS manifest parsing ----------
 async function parseHlsInTab(tabId, m3u8Url) {
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
@@ -81,7 +87,6 @@ async function parseHlsInTab(tabId, m3u8Url) {
 
   if (!result?.ok) return { ok: false, error: result?.error };
 
-  // Parse #EXT-X-STREAM-INF / URI lines
   const lines = result.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const variants = [];
   for (let i = 0; i < lines.length; i++) {
@@ -101,13 +106,12 @@ async function parseHlsInTab(tabId, m3u8Url) {
       }
     }
   }
-  // If no master playlist, this was a media playlist (direct .ts list)
   return { ok: true, variants: variants.length ? variants : [{ label: "default", url: m3u8Url }] };
 }
 
-// ---------- Download HLS as single file ----------
-// Strategy: read the chosen media playlist, fetch every .ts in the tab context,
-// concatenate to a Blob, create object URL, download it.
+// ---------- Download HLS as a single merged file ----------
+// Reads the media playlist, fetches every .ts in the tab context,
+// concatenates to a Blob, triggers download from inside the tab.
 async function downloadHlsMerged(tabId, mediaPlaylistUrl, filename, variantLabel) {
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
@@ -132,16 +136,9 @@ async function downloadHlsMerged(tabId, mediaPlaylistUrl, filename, variantLabel
           parts.push(await r.arrayBuffer());
         }
 
-        // Concatenate into a single MPEG-TS blob
         const blob = new Blob(parts, { type: "video/mp2t" });
         const objUrl = URL.createObjectURL(blob);
-        return {
-          ok: true,
-          dataUrl: objUrl,
-          size: blob.size,
-          label,
-          isObjectUrl: true
-        };
+        return { ok: true, dataUrl: objUrl, size: blob.size, label };
       } catch (e) {
         return { ok: false, error: String(e) };
       }
@@ -151,9 +148,7 @@ async function downloadHlsMerged(tabId, mediaPlaylistUrl, filename, variantLabel
 
   if (!result?.ok) return result;
 
-  // Note: object URLs created in a tab are scoped to that tab's origin —
-  // we can't hand them to downloads.download from the extension.
-  // Instead, trigger the download from inside the tab.
+  // Object URLs are scoped to the tab's origin — trigger the save from inside the tab.
   await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     func: async (url, name) => {
@@ -171,6 +166,53 @@ async function downloadHlsMerged(tabId, mediaPlaylistUrl, filename, variantLabel
   return { ok: true, filename, bytes: result.size };
 }
 
+// ---------- Thumbnail generator ----------
+async function makeThumbnail(tabId, url) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: async (src) => {
+      return new Promise((resolve) => {
+        const v = document.createElement("video");
+        v.crossOrigin = "anonymous";
+        v.muted = true;
+        v.preload = "metadata";
+        v.src = src;
+
+        const cleanup = () => { v.remove(); };
+
+        v.addEventListener("loadeddata", () => {
+          try { v.currentTime = Math.min(1, (v.duration || 0) / 4); }
+          catch { /* ignore */ }
+        }, { once: true });
+
+        v.addEventListener("seeked", () => {
+          try {
+            const c = document.createElement("canvas");
+            c.width = 160;
+            c.height = Math.round(160 * (v.videoHeight / v.videoWidth || 0.56));
+            c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+            const data = c.toDataURL("image/jpeg", 0.7);
+            cleanup();
+            resolve({ ok: true, data });
+          } catch (e) {
+            cleanup(); resolve({ ok: false, error: String(e) });
+          }
+        }, { once: true });
+
+        v.addEventListener("error", () => {
+          cleanup(); resolve({ ok: false, error: "load error" });
+        }, { once: true });
+
+        setTimeout(() => {
+          cleanup(); resolve({ ok: false, error: "timeout" });
+        }, 8000);
+      });
+    },
+    args: [url]
+  }).catch((e) => [{ result: { ok: false, error: String(e) } }]);
+  return result;
+}
+
 // ---------- Right-click context menu ----------
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
@@ -185,18 +227,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
   let target = info.srcUrl || info.linkUrl || null;
   if (!target) {
-    // Fall back to largest detected media on this tab
     const list = [...bucket(tab.id).values()].sort((a, b) => b.size - a.size);
     target = list[0]?.url;
   }
   if (!target) return;
 
-  const isHls = HLS_EXT.test(target);
-  if (isHls) {
-    // Let the popup handle variant selection for HLS; here we grab default
+  if (HLS_EXT.test(target)) {
     const parsed = await parseHlsInTab(tab.id, target);
     if (parsed.ok && parsed.variants.length) {
-      await downloadHlsMerged(tab.id, parsed.variants[0].url, "video.ts", parsed.variants[0].label);
+      const v = parsed.variants[0];
+      await downloadHlsMerged(tab.id, v.url, "video.ts", v.label);
       return;
     }
   }
