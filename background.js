@@ -106,6 +106,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
     return true;
   }
+
+  if (msg.action === "downloadBlob") {
+  downloadBlobInTab(msg.tabId, msg.url, msg.filename || "video.mp4")
+    .then(sendResponse);
+  return true;
+  }
 });
 
 // ---- 3. Blob / data URL download helper ----
