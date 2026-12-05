@@ -3,25 +3,25 @@
 <head>
   <meta charset="utf-8">
   <style>
-    body { width: 400px; font-family: system-ui, -apple-system, sans-serif;
-           padding: 10px; margin: 0; background: #fafafa; }
+    body { width: 420px; font-family: system-ui, sans-serif; padding: 10px; margin: 0; background: #fafafa; }
     h3 { margin: 0 0 8px; font-size: 15px; }
     .toolbar { display: flex; gap: 6px; margin-bottom: 10px; }
-    button { padding: 6px 10px; cursor: pointer; border: 1px solid #ccc;
-             background: #fff; border-radius: 4px; font-size: 12px; }
+    button { padding: 6px 10px; cursor: pointer; border: 1px solid #ccc; background: #fff;
+             border-radius: 4px; font-size: 12px; }
     button:hover { background: #f0f0f0; }
-    .item { background: #fff; border: 1px solid #e5e5e5; border-radius: 6px;
-            padding: 8px 10px; margin-bottom: 8px; font-size: 12px; }
-    .item .row { display: flex; justify-content: space-between;
-                 align-items: center; gap: 8px; }
-    .item .meta { color: #888; font-size: 11px; margin-top: 2px; }
-    .item a { color: #1a73e8; text-decoration: none; word-break: break-all;
-              font-size: 11px; display: block; max-width: 320px; }
-    .item a:hover { text-decoration: underline; }
+    .item { display: flex; gap: 10px; background: #fff; border: 1px solid #e5e5e5;
+            border-radius: 6px; padding: 8px; margin-bottom: 8px; align-items: center; }
+    .thumb { width: 90px; height: 56px; background: #eee; border-radius: 4px;
+             display: flex; align-items: center; justify-content: center;
+             font-size: 10px; color: #888; overflow: hidden; flex-shrink: 0; }
+    .thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .info { flex: 1; min-width: 0; }
+    .info a { color: #1a73e8; text-decoration: none; font-size: 12px; word-break: break-all; display: block; }
+    .meta { color: #888; font-size: 11px; margin-top: 3px; }
+    .actions { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+    .actions select { font-size: 11px; padding: 3px; }
     .empty { color: #888; font-size: 12px; padding: 20px 0; text-align: center; }
-    .src-badge { display: inline-block; font-size: 10px; padding: 1px 5px;
-                 border-radius: 8px; background: #eee; color: #555; margin-left: 4px; }
-    .src-dom { background: #e6f4ea; color: #137333; }
+    .err { color: #c5221f; font-size: 11px; }
   </style>
 </head>
 <body>
