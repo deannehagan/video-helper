@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { width: 400px; font-family: system-ui, -apple-system, sans-serif;
+           padding: 10px; margin: 0; background: #fafafa; }
+    h3 { margin: 0 0 8px; font-size: 15px; }
+    .toolbar { display: flex; gap: 6px; margin-bottom: 10px; }
+    button { padding: 6px 10px; cursor: pointer; border: 1px solid #ccc;
+             background: #fff; border-radius: 4px; font-size: 12px; }
+    button:hover { background: #f0f0f0; }
+    .item { background: #fff; border: 1px solid #e5e5e5; border-radius: 6px;
+            padding: 8px 10px; margin-bottom: 8px; font-size: 12px; }
+    .item .row { display: flex; justify-content: space-between;
+                 align-items: center; gap: 8px; }
+    .item .meta { color: #888; font-size: 11px; margin-top: 2px; }
+    .item a { color: #1a73e8; text-decoration: none; word-break: break-all;
+              font-size: 11px; display: block; max-width: 320px; }
+    .item a:hover { text-decoration: underline; }
+    .empty { color: #888; font-size: 12px; padding: 20px 0; text-align: center; }
+    .src-badge { display: inline-block; font-size: 10px; padding: 1px 5px;
+                 border-radius: 8px; background: #eee; color: #555; margin-left: 4px; }
+    .src-dom { background: #e6f4ea; color: #137333; }
+  </style>
+</head>
+<body>
+  <h3>Detected Videos</h3>
+  <div class="toolbar">
+    <button id="refresh">Refresh</button>
+    <button id="clear">Clear</button>
+  </div>
+  <div id="list"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
