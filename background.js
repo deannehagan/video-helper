@@ -1,43 +1,46 @@
-// Per-tab map of detected media URLs -> metadata
-const mediaByTab = new Map(); // tabId -> Map(url -> {url, size, type, source, ts})
+// ---------- state ----------
+// tabId -> Map(url -> { url, kind: 'mp4'|'hls'|'blob', size, type, thumb, variants? })
+const mediaByTab = new Map();
+const HLS_EXT = /\.m3u8(\?|#|$)/i;
+const MP4_EXT = /\.(mp4|webm|mov|m4v|mkv)(\?|#|$)/i;
+const TS_EXT  = /\.ts(\?|#|$)/i;
 
-function getBucket(tabId) {
+function bucket(tabId) {
   if (!mediaByTab.has(tabId)) mediaByTab.set(tabId, new Map());
   return mediaByTab.get(tabId);
 }
 
-const VIDEO_EXT = /\.(mp4|webm|ogg|ogv|mov|m4v|mkv|flv|avi)(\?|#|$)/i;
-
-function isLikelyVideo(url, contentType) {
-  if (contentType && /^video\//i.test(contentType)) return true;
-  if (VIDEO_EXT.test(url)) return true;
+function isVideoUrl(url, ct) {
+  if (ct && /^(video\/|application\/(vnd\.apple\.mpegurl|x-mpegurl))/i.test(ct)) return true;
+  if (HLS_EXT.test(url) || MP4_EXT.test(url)) return true;
   return false;
 }
 
-// ---- 1. Network sniffing (works for progressive files) ----
+// ---------- network sniff ----------
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.tabId < 0) return;
-
     const headers = details.responseHeaders || [];
-    const ct = headers.find(h => h.name.toLowerCase() === "content-type")?.value || "";
-    const cl = headers.find(h => h.name.toLowerCase() === "content-length")?.value;
+    const ct  = headers.find(h => h.name.toLowerCase() === "content-type")?.value || "";
+    const cl  = headers.find(h => h.name.toLowerCase() === "content-length")?.value;
+    const url = details.url;
 
-    if (!isLikelyVideo(details.url, ct)) return;
+    // Ignore .ts fragments — we want the manifest / progressive file
+    if (TS_EXT.test(url)) return;
+    if (!isVideoUrl(url, ct)) return;
 
-    // Skip tiny stuff (ads, sprites mislabeled, etc.)
     const size = cl ? parseInt(cl, 10) : 0;
-    if (size && size < 100 * 1024) return; // <100KB
+    if (size && size < 100 * 1024) return;
 
-    const bucket = getBucket(details.tabId);
-    bucket.set(details.url, {
-      url: details.url,
+    const kind = HLS_EXT.test(url) || /mpegurl/i.test(ct) ? "hls" : "mp4";
+    bucket(details.tabId).set(url, {
+      url,
+      kind,
       size,
-      type: ct || "video/*",
+      type: ct || (kind === "hls" ? "application/x-mpegurl" : "video/*"),
       source: "network",
       ts: Date.now()
     });
-
     updateBadge(details.tabId);
   },
   { urls: ["<all_urls>"] },
@@ -45,116 +48,200 @@ chrome.webRequest.onHeadersReceived.addListener(
 );
 
 function updateBadge(tabId) {
-  const count = getBucket(tabId).size;
-  chrome.action.setBadgeText({ tabId, text: count ? String(count) : "" });
+  const n = bucket(tabId).size;
+  chrome.action.setBadgeText({ tabId, text: n ? String(n) : "" });
   chrome.action.setBadgeBackgroundColor({ tabId, color: "#1a73e8" });
 }
 
-// Clean up when tab closes
-chrome.tabs.onRemoved.addListener((tabId) => mediaByTab.delete(tabId));
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading" && changeInfo.url) {
-    mediaByTab.delete(tabId);
-    chrome.action.setBadgeText({ tabId, text: "" });
+chrome.tabs.onRemoved.addListener((id) => mediaByTab.delete(id));
+chrome.tabs.onUpdated.addListener((id, ch) => {
+  if (ch.status === "loading" && ch.url) {
+    mediaByTab.delete(id);
+    chrome.action.setBadgeText({ tabId: id, text: "" });
   }
 });
 
-// ---- 2. Messages ----
+// ---------- HLS manifest parsing (runs in the tab, same origin as media) ----------
+async function parseHlsInTab(tabId, m3u8Url) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: async (manifestUrl) => {
+      try {
+        const resp = await fetch(manifestUrl, { credentials: "include" });
+        if (!resp.ok) return { ok: false, error: "manifest fetch " + resp.status };
+        const text = await resp.text();
+        const baseUrl = new URL(manifestUrl, location.href);
+        return { ok: true, text, baseUrl: baseUrl.href };
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    },
+    args: [m3u8Url]
+  }).catch((e) => [{ result: { ok: false, error: String(e) } }]);
+
+  if (!result?.ok) return { ok: false, error: result?.error };
+
+  // Parse #EXT-X-STREAM-INF / URI lines
+  const lines = result.text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const variants = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      const attr = line.slice("#EXT-X-STREAM-INF:".length);
+      const res = /RESOLUTION=(\d+)x(\d+)/.exec(attr);
+      const bw  = /BANDWIDTH=(\d+)/.exec(attr);
+      const next = lines[i + 1];
+      if (next && !next.startsWith("#")) {
+        variants.push({
+          label: res ? `${res[1]}×${res[2]}` : (bw ? `${Math.round(bw[1] / 1000)} kbps` : "variant"),
+          height: res ? parseInt(res[2], 10) : 0,
+          bandwidth: bw ? parseInt(bw[1], 10) : 0,
+          url: new URL(next, result.baseUrl).href
+        });
+      }
+    }
+  }
+  // If no master playlist, this was a media playlist (direct .ts list)
+  return { ok: true, variants: variants.length ? variants : [{ label: "default", url: m3u8Url }] };
+}
+
+// ---------- Download HLS as single file ----------
+// Strategy: read the chosen media playlist, fetch every .ts in the tab context,
+// concatenate to a Blob, create object URL, download it.
+async function downloadHlsMerged(tabId, mediaPlaylistUrl, filename, variantLabel) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: async (playlistUrl, label) => {
+      try {
+        const resp = await fetch(playlistUrl, { credentials: "include" });
+        if (!resp.ok) return { ok: false, error: "playlist " + resp.status };
+        const text = await resp.text();
+        const base = new URL(playlistUrl, location.href).href;
+
+        const segUrls = text.split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("#"))
+          .map((l) => new URL(l, base).href);
+
+        if (!segUrls.length) return { ok: false, error: "no segments" };
+
+        const parts = [];
+        for (const u of segUrls) {
+          const r = await fetch(u, { credentials: "include" });
+          if (!r.ok) return { ok: false, error: "seg " + u + " -> " + r.status };
+          parts.push(await r.arrayBuffer());
+        }
+
+        // Concatenate into a single MPEG-TS blob
+        const blob = new Blob(parts, { type: "video/mp2t" });
+        const objUrl = URL.createObjectURL(blob);
+        return {
+          ok: true,
+          dataUrl: objUrl,
+          size: blob.size,
+          label,
+          isObjectUrl: true
+        };
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    },
+    args: [mediaPlaylistUrl, variantLabel || "video"]
+  }).catch((e) => [{ result: { ok: false, error: String(e) } }]);
+
+  if (!result?.ok) return result;
+
+  // Note: object URLs created in a tab are scoped to that tab's origin —
+  // we can't hand them to downloads.download from the extension.
+  // Instead, trigger the download from inside the tab.
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    func: async (url, name) => {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    },
+    args: [result.dataUrl, filename]
+  });
+
+  return { ok: true, filename, bytes: result.size };
+}
+
+// ---------- Right-click context menu ----------
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.create({
+    id: "vdh-save-video",
+    title: "Save video (Video Download Helper)",
+    contexts: ["video", "link", "page"]
+  });
+});
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== "vdh-save-video" || !tab?.id) return;
+
+  let target = info.srcUrl || info.linkUrl || null;
+  if (!target) {
+    // Fall back to largest detected media on this tab
+    const list = [...bucket(tab.id).values()].sort((a, b) => b.size - a.size);
+    target = list[0]?.url;
+  }
+  if (!target) return;
+
+  const isHls = HLS_EXT.test(target);
+  if (isHls) {
+    // Let the popup handle variant selection for HLS; here we grab default
+    const parsed = await parseHlsInTab(tab.id, target);
+    if (parsed.ok && parsed.variants.length) {
+      await downloadHlsMerged(tab.id, parsed.variants[0].url, "video.ts", parsed.variants[0].label);
+      return;
+    }
+  }
+  chrome.downloads.download({ url: target, saveAs: true });
+});
+
+// ---------- Messages ----------
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "getVideos") {
-    const urls = [...getBucket(msg.tabId).values()]
-      .sort((a, b) => b.size - a.size);
-    sendResponse({ videos: urls });
+    const list = [...bucket(msg.tabId).values()].sort((a, b) => b.size - a.size);
+    sendResponse({ videos: list });
     return true;
   }
-
   if (msg.action === "download") {
     chrome.downloads.download(
-      {
-        url: msg.url,
-        filename: msg.filename || suggestFilename(msg.url),
-        saveAs: true,
-        conflictAction: "uniquify"
-      },
-      (id) => {
-        if (chrome.runtime.lastError) {
-          sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-        } else {
-          sendResponse({ ok: true, id });
-        }
-      }
+      { url: msg.url, filename: msg.filename || "video.mp4", saveAs: true, conflictAction: "uniquify" },
+      (id) => sendResponse({ ok: !chrome.runtime.lastError, id, error: chrome.runtime.lastError?.message })
     );
-    return true; // async
+    return true;
   }
-
+  if (msg.action === "parseHls") {
+    parseHlsInTab(msg.tabId, msg.url).then(sendResponse);
+    return true;
+  }
+  if (msg.action === "downloadHls") {
+    downloadHlsMerged(msg.tabId, msg.url, msg.filename || "video.ts", msg.label).then(sendResponse);
+    return true;
+  }
+  if (msg.action === "addFromContent") {
+    const tabId = sender.tab?.id;
+    if (tabId == null) return;
+    const b = bucket(tabId);
+    for (const v of msg.videos) b.set(v.url, { ...v, ts: Date.now() });
+    updateBadge(tabId);
+    sendResponse({ ok: true });
+    return true;
+  }
+  if (msg.action === "getThumbnail") {
+    makeThumbnail(msg.tabId, msg.url).then(sendResponse);
+    return true;
+  }
   if (msg.action === "clear") {
     mediaByTab.delete(msg.tabId);
     chrome.action.setBadgeText({ tabId: msg.tabId, text: "" });
     sendResponse({ ok: true });
     return true;
   }
-
-  if (msg.action === "addFromContent") {
-    // Content script found a video (blob: or data: or src)
-    const { tabId } = sender;
-    if (tabId == null) return;
-    const bucket = getBucket(tabId);
-    for (const item of msg.videos) {
-      bucket.set(item.url, { ...item, source: "dom", ts: Date.now() });
-    }
-    updateBadge(tabId);
-    sendResponse({ ok: true });
-    return true;
-  }
-
-  if (msg.action === "downloadBlob") {
-  downloadBlobInTab(msg.tabId, msg.url, msg.filename || "video.mp4")
-    .then(sendResponse);
-  return true;
-  }
 });
-
-// ---- 3. Blob / data URL download helper ----
-// blob: URLs can't be passed to downloads.download directly. We ask the
-// content script to fetch them and stream back as a data URL, then download.
-async function downloadBlobInTab(tabId, url, filename) {
-  const [{ result }] = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    world: "ISOLATED",
-    func: async (videoUrl) => {
-      try {
-        const resp = await fetch(videoUrl);
-        const blob = await resp.blob();
-        return await new Promise((resolve) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve({ dataUrl: reader.result, ok: true });
-          reader.onerror = () => resolve({ ok: false, error: "read failed" });
-          reader.readAsDataURL(blob);
-        });
-      } catch (e) {
-        return { ok: false, error: String(e) };
-      }
-    },
-    args: [url]
-  }).catch((e) => [{ result: { ok: false, error: String(e) } }]);
-
-  if (!result || !result.ok) return { ok: false, error: result?.error || "fetch failed" };
-
-  return new Promise((resolve) => {
-    chrome.downloads.download(
-      { url: result.dataUrl, filename, saveAs: true },
-      (id) => resolve({ ok: !chrome.runtime.lastError, id })
-    );
-  });
-}
-
-function suggestFilename(url) {
-  try {
-    const u = new URL(url);
-    const base = u.pathname.split("/").pop() || "video";
-    if (!/\.[a-z0-9]{2,5}$/i.test(base)) return base + ".mp4";
-    return base;
-  } catch {
-    return "video.mp4";
-  }
-}
