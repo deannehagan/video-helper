@@ -1,22 +1,21 @@
 {
   "manifest_version": 3,
   "name": "Video Download Helper (Personal)",
-  "version": "1.0",
-  "description": "Detect and download direct video files from web pages.",
+  "version": "1.1",
+  "description": "Detect, preview, and download direct videos and HLS streams.",
   "permissions": [
     "downloads",
     "webRequest",
     "storage",
     "activeTab",
     "scripting",
-    "tabs"
+    "tabs",
+    "contextMenus",
+    "offscreen"
   ],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
-  "action": {
-    "default_popup": "popup.html",
-    "default_icon": "icon.png"
-  },
+  "action": { "default_popup": "popup.html", "default_icon": "icon.png" },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
@@ -25,5 +24,8 @@
       "all_frames": true
     }
   ],
-  "icons": { "128": "icon.png" }
+  "icons": { "128": "icon.png" },
+  "web_accessible_resources": [
+    { "resources": ["offscreen.html"], "matches": ["<all_urls>"] }
+  ]
 }
