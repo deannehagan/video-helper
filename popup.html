@@ -2,35 +2,36 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <style>
-    body { width: 420px; font-family: system-ui, sans-serif; padding: 10px; margin: 0; background: #fafafa; }
-    h3 { margin: 0 0 8px; font-size: 15px; }
-    .toolbar { display: flex; gap: 6px; margin-bottom: 10px; }
-    button { padding: 6px 10px; cursor: pointer; border: 1px solid #ccc; background: #fff;
-             border-radius: 4px; font-size: 12px; }
-    button:hover { background: #f0f0f0; }
-    .item { display: flex; gap: 10px; background: #fff; border: 1px solid #e5e5e5;
-            border-radius: 6px; padding: 8px; margin-bottom: 8px; align-items: center; }
-    .thumb { width: 90px; height: 56px; background: #eee; border-radius: 4px;
-             display: flex; align-items: center; justify-content: center;
-             font-size: 10px; color: #888; overflow: hidden; flex-shrink: 0; }
-    .thumb img { width: 100%; height: 100%; object-fit: cover; }
-    .info { flex: 1; min-width: 0; }
-    .info a { color: #1a73e8; text-decoration: none; font-size: 12px; word-break: break-all; display: block; }
-    .meta { color: #888; font-size: 11px; margin-top: 3px; }
-    .actions { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
-    .actions select { font-size: 11px; padding: 3px; }
-    .empty { color: #888; font-size: 12px; padding: 20px 0; text-align: center; }
-    .err { color: #c5221f; font-size: 11px; }
-  </style>
+  <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <h3>Detected Videos</h3>
-  <div class="toolbar">
-    <button id="refresh">Refresh</button>
-    <button id="clear">Clear</button>
+  <header>
+    <h3>Video Download Helper</h3>
+    <div class="toolbar">
+      <button id="refresh" title="Rescan this page">Refresh</button>
+      <button id="clear" title="Forget detected videos for this tab">Clear</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="videos">Videos <span id="vcount" class="badge"></span></button>
+    <button class="tab" data-tab="history">History <span id="hcount" class="badge"></span></button>
+  </nav>
+
+  <div class="opts">
+    <label><input type="checkbox" id="saveAs"> Ask where to save</label>
+    <label title="Remux / merge everything into a single .mp4 (no quality loss)"><input type="checkbox" id="toMp4"> Always save as MP4</label>
+    <label title="Many HLS/DASH streams keep audio in a separate track. Include it (merged into the MP4)."><input type="checkbox" id="incAudio"> Include separate audio track</label>
   </div>
-  <div id="list"></div>
+
+  <div id="status" class="status"></div>
+
+  <section id="videos"><div id="list"></div></section>
+  <section id="history" hidden>
+    <div class="toolbar right"><button id="clearHistory">Clear history</button></div>
+    <div id="hlist"></div>
+  </section>
+
   <script src="popup.js"></script>
 </body>
 </html>

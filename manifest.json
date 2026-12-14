@@ -1,31 +1,79 @@
 {
   "manifest_version": 3,
-  "name": "Video Download Helper (Personal)",
-  "version": "1.1",
-  "description": "Detect, preview, and download direct videos and HLS streams.",
+  "name": "Video Download Helper",
+  "version": "4.1",
+  "minimum_chrome_version": "116",
+  "description": "Downloads any video on a page as MP4: direct files, HLS, DASH and embedded/blob players (captured from MediaSource). Merges separate audio and converts WebM/MKV/MOV/TS to MP4.",
   "permissions": [
     "downloads",
     "webRequest",
     "storage",
-    "activeTab",
+    "unlimitedStorage",
     "scripting",
     "tabs",
+    "declarativeNetRequest",
+    "offscreen",
     "contextMenus",
-    "offscreen"
+    "notifications"
   ],
-  "host_permissions": ["<all_urls>"],
-  "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html", "default_icon": "icon.png" },
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Video Download Helper",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "mse-hook.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": true,
+      "match_origin_as_fallback": true
     }
   ],
-  "icons": { "128": "icon.png" },
   "web_accessible_resources": [
-    { "resources": ["offscreen.html"], "matches": ["<all_urls>"] }
-  ]
+    {
+      "resources": [
+        "capture.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
 }
